@@ -26,13 +26,14 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, intl, bcmath, gd, zip, pdo_sqlite, sqlite3
-          coverage: none
+          coverage: ${{ matrix.php == '8.4' && 'xdebug' || 'none' }}
           tools: composer:v2
 
       - name: Cache Composer packages
@@ -59,7 +60,39 @@ jobs:
         run: vendor/bin/pint --test
 
       - name: Run tests
-        run: vendor/bin/pest --ci --colors=always
+        run: |
+          if [ "${{ matrix.php }}" = "8.4" ]; then
+            mkdir -p coverage
+            vendor/bin/pest --ci --colors=always --coverage-clover=coverage/clover.xml
+          else
+            vendor/bin/pest --ci --colors=always
+          fi
+
+      # The existing PHP 8.4 test run supplies real coverage; do not run a second suite.
+      # Fork and Dependabot PRs keep the native tests, without receiving analysis credentials.
+      - name: Require SonarQube analysis inputs
+        if: ${{ matrix.php == '8.4' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          test -s coverage/clover.xml || { echo 'Missing Clover coverage report'; exit 1; }
+          test -n "$SONAR_TOKEN" || { echo 'SONAR_TOKEN is not configured'; exit 1; }
+
+      - name: SonarQube Cloud analysis
+        if: ${{ matrix.php == '8.4' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.host.url=https://sonarcloud.io
+            -Dsonar.organization=samriqobth
+            -Dsonar.projectKey=samriqobth_registry
+            -Dsonar.sources=.
+            -Dsonar.tests=tests,resources/js,e2e
+            -Dsonar.test.inclusions=tests/**,e2e/**,resources/js/**/*.test.js,resources/js/**/*.test.jsx,resources/js/test/**
+            -Dsonar.exclusions=tests/**,e2e/**,resources/js/**/*.test.js,resources/js/**/*.test.jsx,resources/js/test/**,vendor/**,node_modules/**,coverage/**
+            -Dsonar.php.coverage.reportPaths=coverage/clover.xml
 
   package-conformance:
     name: npm and Composer conformance
